@@ -23,6 +23,7 @@ struct DepthDocument: FileDocument {
 
 @MainActor
 final class Studio: ObservableObject {
+    @Published var guide: ScanGuide?
     @Published var frame: Capture?
     @Published var active = false
     @Published var scanning = false
@@ -44,6 +45,7 @@ final class Studio: ObservableObject {
         camera.onError = { [weak self] message in
             DispatchQueue.main.async { self?.stop(message) }
         }
+        link.guide = { [weak self] guide in self?.guide = guide }
         link.status = { [weak self] message in self?.note = message }
     }
 
@@ -100,13 +102,48 @@ final class Studio: ObservableObject {
     }
 }
 
+private struct CoveragePanel: View {
+    let guide: ScanGuide
+    private let names = ["Crown", "Eyes", "Chin"]
+
+    private func color(_ row: Int, _ col: Int) -> Color {
+        if guide.target == row * 24 + col { return .red }
+        return Array(guide.bands[row])[col] == "1" ? .blue : .orange.opacity(0.42)
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            Text(guide.cue).font(.headline).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(guide.status == "lost" ? Color.orange : Color.primary)
+            HStack {
+                Text("\(guide.yaw)° · \(guide.frames) views")
+                Spacer()
+                Text("\(guide.degrees)° / 360°").bold()
+            }.font(.subheadline.monospacedDigit())
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: 3) {
+                    Text(names[row]).font(.caption).frame(width: 44, alignment: .leading)
+                    ForEach(0..<24, id: \.self) { col in
+                        RoundedRectangle(cornerRadius: 2).fill(color(row, col))
+                            .frame(height: 10)
+                            .overlay(RoundedRectangle(cornerRadius: 2)
+                                .stroke(col == ((guide.yaw + 7) / 15) % 24 ? Color.primary : Color.clear))
+                    }
+                }
+            }
+            Text("Blue captured · Orange missing · Red next").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(12).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
+    }
+}
+
 struct CaptureView: View {
     @StateObject private var studio = Studio()
     @Environment(\.scenePhase) private var phase
     @State private var document: DepthDocument?
     @State private var saving = false
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: studio.guide == nil ? 16 : 8) {
             Text("Forma Depth").font(.title.bold())
             if studio.active {
                 ZStack {
@@ -117,7 +154,11 @@ struct CaptureView: View {
                     Ellipse().stroke(.white.opacity(0.8), lineWidth: 1.5)
                         .aspectRatio(0.76, contentMode: .fit).padding(32)
                 }.clipShape(RoundedRectangle(cornerRadius: 20))
-                Text(studio.frozen ? "Frame held" : studio.cue).font(.headline)
+                if let guide = studio.guide, !studio.frozen {
+                    CoveragePanel(guide: guide)
+                } else {
+                    Text(studio.frozen ? "Frame held" : studio.cue).font(.headline)
+                }
             } else {
                 Spacer()
                 Image(systemName: "faceid").font(.system(size: 100, weight: .thin)).foregroundStyle(.blue)
@@ -125,7 +166,9 @@ struct CaptureView: View {
                 Text("Hold your iPhone upright, about 40 cm from your face. Only pair with a QR code on your own computer.")
                 Spacer()
             }
-            Text(studio.note).font(.callout).foregroundStyle(.secondary)
+            if studio.guide == nil || studio.frozen {
+                Text(studio.note).font(.callout).foregroundStyle(.secondary)
+            }
             if studio.active {
                 HStack {
                     Button(studio.frozen ? "Resume" : "Hold frame") { studio.frozen.toggle() }
@@ -143,7 +186,7 @@ struct CaptureView: View {
                 Button("Scan desktop QR") { studio.begin(scan: true) }.buttonStyle(.borderedProminent)
                 Button("Save on iPhone") { studio.begin(scan: false) }.buttonStyle(.bordered)
             }
-            Text("Frames include the full camera view and depth.").font(.caption).foregroundStyle(.secondary)
+            Text(studio.guide == nil ? "Frames include the full camera view and depth." : "Keep your head centered. Turn your whole body for the back.").font(.caption).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center).padding(22).controlSize(.large)
         .sheet(isPresented: $studio.scanning, onDismiss: {

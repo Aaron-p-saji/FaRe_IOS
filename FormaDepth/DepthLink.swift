@@ -2,6 +2,12 @@ import Foundation
 import CryptoKit
 import Security
 
+struct ScanGuide: Decodable {
+    let type, status, cue: String
+    let yaw, pitch, frames, degrees, target: Int
+    let bands: [String]
+}
+
 struct Pairing: Decodable {
     let forma: Int
     let ip: String
@@ -58,6 +64,7 @@ final class DepthLink {
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
     private var ready = false
+    var guide: ((ScanGuide?) -> Void)?
     var status: ((String) -> Void)?
 
     func connect(_ pairing: Pairing) {
@@ -65,11 +72,12 @@ final class DepthLink {
         guard let url = URL(string: "wss://\(pairing.ip):\(pairing.port)/iphone-depth") else { return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(pairing.token, forHTTPHeaderField: "X-Forma-Token")
+        request.setValue("1", forHTTPHeaderField: "X-Forma-Guide")
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         let client = URLSession(configuration: config, delegate: PinnedServer(pairing.pin), delegateQueue: .main)
         let task = client.webSocketTask(with: request)
-        task.maximumMessageSize = 32
+        task.maximumMessageSize = 1024
         session = client
         socket = task
         status?("Connecting to \(pairing.ip)…")
@@ -79,7 +87,15 @@ final class DepthLink {
                 while true {
                     let message = try await task.receive()
                     guard let self, self.socket === task else { return }
-                    guard case .string("next") = message else { self.failed(task); return }
+                    guard case .string(let text) = message else { self.failed(task); return }
+                    if text != "next" {
+                        if let state = try? JSONDecoder().decode(ScanGuide.self, from: Data(text.utf8)),
+                           state.type == "guide", state.bands.count == 3,
+                           state.bands.allSatisfy({ $0.count == 24 }) {
+                            self.guide?(state.status == "preview" ? nil : state)
+                        }
+                        continue
+                    }
                     self.ready = true
                     self.status?("Paired · \(pairing.ip)")
                 }
@@ -103,6 +119,7 @@ final class DepthLink {
     }
 
     func disconnect() {
+        guide?(nil)
         ready = false
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
