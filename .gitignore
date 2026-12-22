@@ -1,0 +1,36 @@
+# macOS and Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+DerivedData/
+build/
+.build/
+*.xcarchive
+*.xcresult
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Signing and personal configuration
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.cer
+*.pem
+*.key
+*.keychain*
+.env
+.env.*
+*.local.xcconfig
+
+# Local camera data and exports
+*.formadepth
+*.f32
+*.obj
+*.mtl
+scans/
+captures/
+.local/

@@ -1,0 +1,215 @@
+import SwiftUI
+import VisionKit
+import Vision
+import AVFoundation
+import UniformTypeIdentifiers
+
+@main
+struct FormaDepthApp: App {
+    var body: some Scene {
+        WindowGroup { CaptureView() }
+    }
+}
+
+struct DepthDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let data: Data
+    init(_ data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+@MainActor
+final class Studio: ObservableObject {
+    @Published var frame: Capture?
+    @Published var active = false
+    @Published var scanning = false
+    @Published var pairing: Pairing?
+    @Published var note = "Pair with your PC or save a frame on this iPhone."
+    @Published var frozen = false
+    private let camera = DepthCamera()
+    private let link = DepthLink()
+    private var generation = 0
+
+    init() {
+        camera.onFrame = { [weak self] capture in
+            DispatchQueue.main.async {
+                guard let self, self.active, !self.frozen else { return }
+                self.frame = capture
+                self.link.offer(capture.packet)
+            }
+        }
+        camera.onError = { [weak self] message in
+            DispatchQueue.main.async { self?.stop(message) }
+        }
+        link.status = { [weak self] message in self?.note = message }
+    }
+
+    func begin(scan: Bool) {
+        generation += 1
+        let attempt = generation
+        Task {
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            guard generation == attempt else { return }
+            guard allowed else {
+                note = "Allow Camera in Settings for Forma Depth."
+                return
+            }
+            if scan {
+                guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
+                    note = "QR scanning is unavailable. Use Save on iPhone."
+                    return
+                }
+                scanning = true
+            } else {
+                start(nil)
+            }
+        }
+    }
+
+    func start(_ code: Pairing?) {
+        frame = nil
+        frozen = false
+        active = true
+        if let code { link.connect(code) } else { note = "On this iPhone only" }
+        camera.start()
+    }
+
+    func rotate() { camera.rotate() }
+
+    func stop(_ message: String) {
+        generation += 1
+        active = false
+        scanning = false
+        pairing = nil
+        camera.stop()
+        link.disconnect()
+        frozen = false
+        frame = nil
+        note = message
+    }
+
+    var cue: String {
+        guard let frame else { return "Starting TrueDepth…" }
+        guard let cm = frame.centimeters else { return "Center your face" }
+        if cm < 25 { return "\(cm) cm · Move back" }
+        if cm > 60 { return "\(cm) cm · Move closer" }
+        return "\(cm) cm · Hold still"
+    }
+}
+
+struct CaptureView: View {
+    @StateObject private var studio = Studio()
+    @Environment(\.scenePhase) private var phase
+    @State private var document: DepthDocument?
+    @State private var saving = false
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Forma Depth").font(.title.bold())
+            if studio.active {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 20).fill(Color.secondary.opacity(0.09))
+                    if let frame = studio.frame {
+                        Image(uiImage: frame.image).resizable().scaledToFit()
+                    }
+                    Ellipse().stroke(.white.opacity(0.8), lineWidth: 1.5)
+                        .aspectRatio(0.76, contentMode: .fit).padding(32)
+                }.clipShape(RoundedRectangle(cornerRadius: 20))
+                Text(studio.frozen ? "Frame held" : studio.cue).font(.headline)
+            } else {
+                Spacer()
+                Image(systemName: "faceid").font(.system(size: 100, weight: .thin)).foregroundStyle(.blue)
+                Text("Front TrueDepth camera").font(.title3.bold())
+                Text("Hold your iPhone upright, about 40 cm from your face. Only pair with a QR code on your own computer.")
+                Spacer()
+            }
+            Text(studio.note).font(.callout).foregroundStyle(.secondary)
+            if studio.active {
+                HStack {
+                    Button(studio.frozen ? "Resume" : "Hold frame") { studio.frozen.toggle() }
+                        .disabled(studio.frame == nil)
+                    if studio.frozen {
+                        Button("Save file") {
+                            if let frame = studio.frame { document = DepthDocument(frame.packet); saving = true }
+                        }
+                    } else {
+                        Button("Rotate 180°") { studio.rotate() }
+                    }
+                }.buttonStyle(.bordered)
+                Button("Stop", role: .destructive) { studio.stop("Camera stopped.") }
+            } else {
+                Button("Scan desktop QR") { studio.begin(scan: true) }.buttonStyle(.borderedProminent)
+                Button("Save on iPhone") { studio.begin(scan: false) }.buttonStyle(.bordered)
+            }
+            Text("Frames include the full camera view and depth.").font(.caption).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center).padding(22).controlSize(.large)
+        .sheet(isPresented: $studio.scanning, onDismiss: {
+            if let code = studio.pairing {
+                studio.pairing = nil
+                studio.start(code)
+            }
+        }) {
+            VStack {
+                Text("Scan the QR on Forma’s TrueDepth page").font(.headline)
+                PairScanner { code in
+                    studio.pairing = code
+                    if code == nil { studio.note = "Use a fresh Forma QR for a private Wi-Fi address." }
+                    studio.scanning = false
+                }
+                Button("Cancel") { studio.scanning = false }
+            }.padding()
+        }
+        .fileExporter(isPresented: $saving, document: document, contentType: .data,
+                      defaultFilename: "Face-\(Int(Date().timeIntervalSince1970)).formadepth") { result in
+            if case .failure(let error) = result { studio.note = error.localizedDescription }
+            document = nil
+        }
+        .onChange(of: phase) { value in
+            if value == .background { studio.stop("Camera stopped while in background.") }
+        }
+    }
+}
+
+@MainActor
+struct PairScanner: UIViewControllerRepresentable {
+    let finish: (Pairing?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                                recognizesMultipleItems: false)
+        let delegate = context.coordinator
+        scanner.delegate = delegate
+        DispatchQueue.main.async {
+            do { try scanner.startScanning() }
+            catch { delegate.complete(nil) }
+        }
+        return scanner
+    }
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        scanner.stopScanning()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        var finish: ((Pairing?) -> Void)?
+        init(finish: @escaping (Pairing?) -> Void) { self.finish = finish }
+        func complete(_ pairing: Pairing?) {
+            finish?(pairing)
+            finish = nil
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
+                         allItems: [RecognizedItem]) {
+            for item in addedItems {
+                if case .barcode(let code) = item, let value = code.payloadStringValue {
+                    scanner.stopScanning()
+                    complete(Pairing.parse(value))
+                    return
+                }
+            }
+        }
+    }
+}
