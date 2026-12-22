@@ -1,0 +1,61 @@
+name: Build iPhone IPA
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compile for iPhone and validate the IPA
+        run: bash scripts/build-ipa.sh
+      - name: Upload installable package for local signing
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FormaDepth-unsigned-${{ github.run_number }}
+          path: |
+            build/FormaDepth.ipa
+            build/FormaDepth.ipa.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link to test build
+        env:
+          DOWNLOAD: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "[Download unsigned iPhone build $GITHUB_RUN_NUMBER]($DOWNLOAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Extract the ZIP and sign FormaDepth.ipa locally before installing on your iPhone.' >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish versioned IPA
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: FormaDepth-unsigned-${{ github.run_number }}
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check FormaDepth.ipa.sha256
+          gh release create "$GITHUB_REF_NAME" FormaDepth.ipa FormaDepth.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Forma Depth $GITHUB_REF_NAME" \
+            --notes "Unsigned iPhone build $GITHUB_RUN_NUMBER for local signing and device testing."

@@ -2,7 +2,15 @@
 
 Install this native companion on your iPhone 16 with a Mac, Xcode and a free Apple Account. There are no third-party app purchases or Swift packages. Use a Mac you trust. Keep access to a Mac for reinstalling the app when the free seven-day signing profile expires.
 
-## Install on a physical iPhone
+## Download an unsigned test build
+
+[Open the iPhone build workflow](https://github.com/Aaron-p-saji/FaRe_IOS/actions/workflows/ios.yml). Select a successful run, download the **FormaDepth-unsigned** artifact while signed in to GitHub, and extract the ZIP. Each build contains an arm64 iPhone IPA and a SHA-256 checksum. The build number follows the workflow run number. Artifacts are retained for 14 days.
+
+On Windows, compare `Get-FileHash .\FormaDepth.ipa -Algorithm SHA256` with `FormaDepth.ipa.sha256`. Use a local signing tool such as [Sideloadly](https://sideloadly.io/) to sign your own build and install it on your connected iPhone. Keep Apple credentials out of GitHub. The free profile needs renewal after seven days. You can also build with Xcode using the instructions below.
+
+Pushes and manual runs build and check the package. Pushing a version tag such as `v1.0.0` also publishes the IPA and checksum to GitHub Releases. The workflow checks the archive, executable, device platform, permissions and version. Test the TrueDepth camera and Wi-Fi connection on a real iPhone.
+
+## Build directly on a Mac
 
 1. Clone this repository or unzip the project on the Mac. Open **FormaDepth.xcodeproj** in an Xcode version that supports the phone's iOS version.
 2. In Xcode → Settings → Accounts (Apple Accounts), sign in with your own Apple Account. You can use your free Personal Team.
