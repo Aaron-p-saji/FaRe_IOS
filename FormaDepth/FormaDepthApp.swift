@@ -29,7 +29,30 @@ final class Studio: ObservableObject {
     @Published var scanning = false
     @Published var pairing: Pairing?
     @Published var note = "Pair with your PC or save a frame on this iPhone."
-    @Published var frozen = false
+    @Published var frozen = false { didSet { updateVoice() } }
+    @Published var voiceEnabled = false { didSet { updateVoice() } }
+    private let speaker = AVSpeechSynthesizer()
+    private var lastCue = ""
+    private var lastSpeech = Date.distantPast
+
+    private func updateVoice() {
+        guard voiceEnabled, active, !frozen, let guide, guide.status != "held" else {
+            speaker.stopSpeaking(at: .immediate)
+            lastCue = ""
+            lastSpeech = .distantPast
+            return
+        }
+        // Drop the changing angle suffix and skip transient alignment checks.
+        guard guide.status != "recovering" else { return }
+        let phrase = guide.cue.components(separatedBy: " · ")[0]
+        guard !phrase.isEmpty, phrase != lastCue,
+              Date().timeIntervalSince(lastSpeech) >= 3, !speaker.isSpeaking else { return }
+        lastSpeech = Date()
+        lastCue = phrase
+        let speech = AVSpeechUtterance(string: phrase)
+        speech.voice = AVSpeechSynthesisVoice(language: "en-US")
+        speaker.speak(speech)
+    }
     private let camera = DepthCamera()
     private let link = DepthLink()
     private var generation = 0
@@ -45,7 +68,7 @@ final class Studio: ObservableObject {
         camera.onError = { [weak self] message in
             DispatchQueue.main.async { self?.stop(message) }
         }
-        link.guide = { [weak self] guide in self?.guide = guide }
+        link.guide = { [weak self] guide in self?.guide = guide; self?.updateVoice() }
         link.status = { [weak self] message in self?.note = message }
     }
 
@@ -108,7 +131,9 @@ private struct CoveragePanel: View {
 
     private func color(_ row: Int, _ col: Int) -> Color {
         if guide.target == row * 24 + col { return .red }
-        return Array(guide.bands[row])[col] == "1" ? .blue : .orange.opacity(0.42)
+        if Array(guide.bands[row])[col] == "1" { return .blue }
+        if guide.mode == "face", min(col, 24 - col) > (row == 1 ? 4 : 2) { return .secondary.opacity(0.12) }
+        return .orange.opacity(0.42)
     }
 
     var body: some View {
@@ -118,7 +143,11 @@ private struct CoveragePanel: View {
             HStack {
                 Text("\(guide.yaw)° · \(guide.frames) views")
                 Spacer()
-                Text("\(guide.degrees)° / 360°").bold()
+                if guide.mode == "face", let count = guide.routeCount, let remaining = guide.remaining {
+                    Text("Face \(count - remaining)/\(count)").bold()
+                } else {
+                    Text("\(guide.degrees)° / 360°").bold()
+                }
             }.font(.subheadline.monospacedDigit())
             ForEach(0..<3, id: \.self) { row in
                 HStack(spacing: 3) {
@@ -144,7 +173,16 @@ struct CaptureView: View {
     @State private var saving = false
     var body: some View {
         VStack(spacing: studio.guide == nil ? 16 : 8) {
-            Text("Forma Depth").font(.title.bold())
+            HStack {
+                Text("Forma Depth").font(.title.bold())
+                if studio.active {
+                    Spacer()
+                    Button { studio.voiceEnabled.toggle() } label: {
+                        Image(systemName: studio.voiceEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                            .frame(width: 44, height: 44)
+                    }.accessibilityLabel(studio.voiceEnabled ? "Mute directions" : "Speak directions")
+                }
+            }
             if studio.active {
                 ZStack {
                     RoundedRectangle(cornerRadius: 20).fill(Color.secondary.opacity(0.09))
@@ -186,7 +224,7 @@ struct CaptureView: View {
                 Button("Scan desktop QR") { studio.begin(scan: true) }.buttonStyle(.borderedProminent)
                 Button("Save on iPhone") { studio.begin(scan: false) }.buttonStyle(.bordered)
             }
-            Text(studio.guide == nil ? "Frames include the full camera view and depth." : "Keep your head centered. Turn your whole body for the back.").font(.caption).foregroundStyle(.secondary)
+            Text(studio.guide == nil ? "Frames include the full camera view and depth." : "Stay seated and follow the live cue. Ask for help with the back.").font(.caption).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center).padding(22).controlSize(.large)
         .sheet(isPresented: $studio.scanning, onDismiss: {

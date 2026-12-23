@@ -6,6 +6,8 @@ struct ScanGuide: Decodable {
     let type, status, cue: String
     let yaw, pitch, frames, degrees, target: Int
     let bands: [String]
+    let mode: String?
+    let routeCount, remaining: Int?
 }
 
 struct Pairing: Decodable {
